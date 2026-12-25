@@ -3,6 +3,11 @@ import AppKit
 
 private let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
 
+private enum ProjectLinks {
+    static let repository = URL(string: "https://github.com/cantfu/DockMirror")!
+    static let donationPage = URL(string: "https://github.com/cantfu/DockMirror/blob/main/DONATE.md")!
+}
+
 func screenIdentifier(_ screen: NSScreen) -> UInt32 {
     (screen.deviceDescription[screenNumberKey] as? NSNumber)?.uint32Value ?? 0
 }
@@ -37,6 +42,9 @@ struct MenuBarContent: View {
                 .onChange(of: model.autoHide) { _ in model.refreshWindows() }
             Toggle("图标缩放", isOn: $model.magnification)
             Divider()
+            Button { model.openDonationPage() } label: {
+                Label("赞赏支持", systemImage: "heart.fill")
+            }
             Button("打开设置…") { model.openSettings() }
             Button("重新载入屏幕") { model.reloadScreens() }
             Divider()
@@ -197,6 +205,10 @@ final class DockModel: ObservableObject {
         settingsWindowController?.showWindow(nil)
         settingsWindowController?.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func openDonationPage() {
+        NSWorkspace.shared.open(ProjectLinks.donationPage)
     }
 
     func setRunning(_ itemID: String, _ running: Bool) {
@@ -704,6 +716,25 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             } header: {
                 Label("Dock 项目", systemImage: "square.grid.2x2")
+            }
+
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: "heart.fill")
+                        .foregroundStyle(.pink)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("支持 Dock Mirror")
+                            .fontWeight(.medium)
+                        Text("如果这个项目对你有帮助，可以在 GitHub 页面扫码赞赏。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Button { model.openDonationPage() } label: {
+                    Label("打开 GitHub 赞赏页面", systemImage: "arrow.up.right.square")
+                }
+            } header: {
+                Label("赞赏支持", systemImage: "heart")
             }
 
             Section {
