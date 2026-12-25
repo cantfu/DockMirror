@@ -6,7 +6,7 @@ Dock Mirror 是一个免费的开源 macOS 工具。如果它帮助你在多屏�
 
 ![赞赏二维码](docs/assets/donation-qr.jpg)
 
-当前二维码用于支持项目维护者。后续如需更换收款方式，只需替换 `docs/assets/donation-qr.jpg`，README 和本页面会同步更新。
+感谢你的支持。
 
 ## 其他支持方式
 

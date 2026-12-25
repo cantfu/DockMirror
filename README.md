@@ -20,7 +20,6 @@ Dock Mirror 是一个原生 macOS SwiftUI 原型，用独立的悬浮窗口在�
 ## 构建与运行
 
 ```bash
-cd /Users/cantfu/Documents/local/DockMirror
 ./build-app.sh
 open DockMirror.app
 ```
@@ -38,8 +37,6 @@ open DockMirror.app
 [打开赞赏页面](DONATE.md)
 
 ![赞赏二维码](docs/assets/donation-qr.jpg)
-
-真实赞赏二维码位于 `docs/assets/donation-qr.jpg`，README 和软件内入口会继续指向同一个 GitHub 页面。
 
 ## 产品边界
 
