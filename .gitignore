@@ -1,0 +1,14 @@
+# Swift Package Manager
+.build/
+.swiftpm/
+DerivedData/
+
+# Generated application bundles and archives
+DockMirror.app/
+*.zip
+
+# macOS and IDE metadata
+.DS_Store
+*.xcuserstate
+.idea/
+.vscode/
