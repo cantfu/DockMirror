@@ -4,9 +4,9 @@ Dock Mirror 是一个免费的开源 macOS 工具。如果它帮助你在多屏�
 
 ## 扫码赞赏
 
-![赞赏二维码](docs/assets/donation-qr-placeholder.svg)
+![赞赏二维码](docs/assets/donation-qr.jpg)
 
-当前仓库使用的是二维码占位图。发布者需要将真实的支付宝、微信或其他收款二维码替换为 `docs/assets/donation-qr-placeholder.svg`，文件名保持不变即可同步更新 README 和本页面。
+当前二维码用于支持项目维护者。后续如需更换收款方式，只需替换 `docs/assets/donation-qr.jpg`，README 和本页面会同步更新。
 
 ## 其他支持方式
 

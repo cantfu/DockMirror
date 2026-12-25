@@ -37,9 +37,9 @@ open DockMirror.app
 
 [打开赞赏页面](DONATE.md)
 
-![赞赏二维码](docs/assets/donation-qr-placeholder.svg)
+![赞赏二维码](docs/assets/donation-qr.jpg)
 
-二维码文件位于 `docs/assets/donation-qr-placeholder.svg`。发布者可以替换为真实收款二维码，README 和软件内入口会继续指向同一个 GitHub 页面。
+真实赞赏二维码位于 `docs/assets/donation-qr.jpg`，README 和软件内入口会继续指向同一个 GitHub 页面。
 
 ## 产品边界
 
