@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreGraphics
 
 private let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
 
@@ -39,7 +40,7 @@ struct MenuBarContent: View {
                 .foregroundStyle(.secondary)
             Divider()
             Toggle("自动隐藏", isOn: $model.autoHide)
-                .onChange(of: model.autoHide) { _ in model.refreshWindows() }
+            Toggle("避开系统 Dock", isOn: $model.avoidSystemDock)
             Toggle("图标缩放", isOn: $model.magnification)
             Divider()
             Button { model.openDonationPage() } label: {
@@ -88,19 +89,34 @@ final class DockModel: ObservableObject {
     private static let screenSelectionKey = "selectedDisplayIDs"
 
     @Published var autoHide = UserDefaults.standard.object(forKey: "autoHide") as? Bool ?? false {
-        didSet { UserDefaults.standard.set(autoHide, forKey: "autoHide") }
+        didSet {
+            UserDefaults.standard.set(autoHide, forKey: "autoHide")
+            updateWindowPresentation()
+        }
+    }
+    @Published var avoidSystemDock = UserDefaults.standard.object(forKey: "avoidSystemDock") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(avoidSystemDock, forKey: "avoidSystemDock")
+            refreshWindows()
+        }
     }
     @Published var magnification = UserDefaults.standard.object(forKey: "magnification") as? Bool ?? true {
         didSet { UserDefaults.standard.set(magnification, forKey: "magnification") }
     }
     @Published var iconSize = UserDefaults.standard.object(forKey: "iconSize") as? Double ?? 48 {
-        didSet { UserDefaults.standard.set(iconSize, forKey: "iconSize"); refreshWindows() }
+        didSet {
+            UserDefaults.standard.set(iconSize, forKey: "iconSize")
+            updateWindowFrames()
+        }
     }
     @Published var showRunningIndicator = UserDefaults.standard.object(forKey: "showRunningIndicator") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showRunningIndicator, forKey: "showRunningIndicator") }
     }
     @Published var items: [DockItem] = DockModel.loadItems() {
-        didSet { saveItems() }
+        didSet {
+            saveItems()
+            refreshRunningItems()
+        }
     }
     @Published var availableScreens: [ScreenInfo] = []
     @Published var selectedDisplayIDs: Set<UInt32> = DockModel.loadSelectedDisplayIDs()
@@ -108,9 +124,12 @@ final class DockModel: ObservableObject {
     @Published var draggedItemID: String?
     @Published var draggedScreenID: UInt32?
     @Published var itemFramesByScreen: [UInt32: [String: CGRect]] = [:]
+    @Published private(set) var nativeDockDisplayID: UInt32?
 
-    private var windowControllers: [DockWindowController] = []
+    private var windowControllers: [UInt32: DockWindowController] = [:]
     private var screenObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var dockDisplayTimer: Timer?
     private var settingsWindowController: SettingsWindowController?
     private var hasPersistedScreenSelection = UserDefaults.standard.object(forKey: screenSelectionKey) != nil
     private var iconCache: [String: NSImage] = [:]
@@ -122,7 +141,13 @@ final class DockModel: ObservableObject {
         if availableScreens.isEmpty {
             return "正在检测显示屏"
         }
-        return "显示 (selectedDisplayIDs.count) / (availableScreens.count) 个屏幕"
+        let visibleSelectionCount = selectedDisplayIDs.reduce(into: 0) { count, displayID in
+            if !avoidSystemDock || displayID != nativeDockDisplayID {
+                count += 1
+            }
+        }
+        let suffix = avoidSystemDock && nativeDockDisplayID != nil ? " · 已避开系统 Dock" : ""
+        return "显示 \(visibleSelectionCount) / \(availableScreens.count) 个屏幕\(suffix)"
     }
 
     func start() {
@@ -132,6 +157,9 @@ final class DockModel: ObservableObject {
             hasPersistedScreenSelection = true
             persistSelectedDisplayIDs()
         }
+        observeWorkspaceApplications()
+        refreshRunningItems()
+        updateSystemDockDisplay()
         refreshWindows()
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -143,16 +171,27 @@ final class DockModel: ObservableObject {
                 self?.refreshWindows()
             }
         }
+        dockDisplayTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.updateSystemDockDisplay()
+            }
+        }
     }
 
     func stop() {
         if let observer = screenObserver { NotificationCenter.default.removeObserver(observer) }
-        windowControllers.forEach { $0.close() }
+        screenObserver = nil
+        workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+        workspaceObservers.removeAll()
+        dockDisplayTimer?.invalidate()
+        dockDisplayTimer = nil
+        windowControllers.values.forEach { $0.close() }
         windowControllers.removeAll()
     }
 
     func reloadScreens() {
         updateAvailableScreens()
+        updateSystemDockDisplay()
         refreshWindows()
     }
 
@@ -188,14 +227,52 @@ final class DockModel: ObservableObject {
     }
 
     func refreshWindows() {
-        windowControllers.forEach { $0.close() }
-        windowControllers.removeAll()
-        let screens = NSScreen.screens.filter { selectedDisplayIDs.contains(screenIdentifier($0)) }
-        for screen in screens {
-            let controller = DockWindowController(screen: screen, model: self)
-            controller.showWindow(nil)
-            windowControllers.append(controller)
+        updateSystemDockDisplay()
+        syncWindowControllers()
+    }
+
+    private func syncWindowControllers() {
+        let screensByID = Dictionary(uniqueKeysWithValues: NSScreen.screens.map { (screenIdentifier($0), $0) })
+        let desiredIDs = Set(screensByID.keys.filter { displayID in
+            selectedDisplayIDs.contains(displayID)
+                && (!avoidSystemDock || displayID != nativeDockDisplayID)
+        })
+
+        let obsoleteIDs = windowControllers.keys.filter { !desiredIDs.contains($0) }
+        for displayID in obsoleteIDs {
+            windowControllers[displayID]?.close()
+            windowControllers.removeValue(forKey: displayID)
+            itemFramesByScreen.removeValue(forKey: displayID)
         }
+
+        for displayID in desiredIDs {
+            guard let screen = screensByID[displayID] else { continue }
+            if let controller = windowControllers[displayID] {
+                controller.update(screen: screen, iconSize: iconSize, autoHide: autoHide)
+            } else {
+                let controller = DockWindowController(screen: screen, model: self)
+                controller.showWindow(nil)
+                windowControllers[displayID] = controller
+            }
+        }
+    }
+
+    private func updateWindowFrames() {
+        for (displayID, controller) in windowControllers {
+            guard let screen = NSScreen.screens.first(where: { screenIdentifier($0) == displayID }) else { continue }
+            controller.update(screen: screen, iconSize: iconSize, autoHide: autoHide)
+        }
+    }
+
+    private func updateWindowPresentation() {
+        windowControllers.values.forEach { $0.updatePresentation(autoHide: autoHide) }
+    }
+
+    private func updateSystemDockDisplay() {
+        let nextDisplayID = SystemDockDetector.displayID(on: NSScreen.screens)
+        guard nativeDockDisplayID != nextDisplayID else { return }
+        nativeDockDisplayID = nextDisplayID
+        syncWindowControllers()
     }
 
     func openSettings() {
@@ -211,12 +288,40 @@ final class DockModel: ObservableObject {
         NSWorkspace.shared.open(ProjectLinks.donationPage)
     }
 
-    func setRunning(_ itemID: String, _ running: Bool) {
-        if running {
-            runningItemIDs.insert(itemID)
-        } else {
-            runningItemIDs.remove(itemID)
+    private func observeWorkspaceApplications() {
+        let center = NSWorkspace.shared.notificationCenter
+        let names: [Notification.Name] = [
+            NSWorkspace.didLaunchApplicationNotification,
+            NSWorkspace.didTerminateApplicationNotification,
+            NSWorkspace.didActivateApplicationNotification,
+            NSWorkspace.didHideApplicationNotification,
+            NSWorkspace.didUnhideApplicationNotification
+        ]
+
+        workspaceObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.refreshRunningItems()
+                }
+            }
         }
+    }
+
+    private func refreshRunningItems() {
+        let runningApplications = NSWorkspace.shared.runningApplications
+        let runningBundleIdentifiers = Set(runningApplications.compactMap(\.bundleIdentifier))
+        let runningPaths = Set(runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
+
+        runningItemIDs = Set(items.compactMap { item in
+            if let bundleIdentifier = item.bundleIdentifier,
+               runningBundleIdentifiers.contains(bundleIdentifier) {
+                return item.id
+            }
+            if let path = item.path, runningPaths.contains(URL(fileURLWithPath: path).standardizedFileURL.path) {
+                return item.id
+            }
+            return nil
+        })
     }
 
     func icon(for item: DockItem) -> NSImage? {
@@ -319,12 +424,14 @@ final class DockModel: ObservableObject {
 
     private func launch(_ item: DockItem) {
         guard let url = item.resolvedURL else { return }
-        setRunning(item.id, true)
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(1500))
-                self.setRunning(item.id, false)
+                self.refreshRunningItems()
             }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            refreshRunningItems()
         }
     }
 
@@ -428,10 +535,57 @@ struct DockItem: Identifiable, Hashable, Codable {
 
 }
 
+private enum SystemDockDetector {
+    static func displayID(on screens: [NSScreen]) -> UInt32? {
+        guard !screens.isEmpty else { return nil }
+
+        let windows = CGWindowListCopyWindowInfo(
+            [.optionAll, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] ?? []
+
+        let dockWindows = windows.compactMap { window -> (rect: CGRect, area: CGFloat, layer: Int)? in
+            guard let owner = window[kCGWindowOwnerName as String] as? String,
+                  owner == "Dock",
+                  let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue else {
+                return nil
+            }
+            let bounds = window[kCGWindowBounds as String] as! CFDictionary
+            guard let rect = CGRect(dictionaryRepresentation: bounds),
+                  rect.width > 100,
+                  rect.height > 20 else {
+                return nil
+            }
+            return (rect, rect.width * rect.height, layer)
+        }
+        .sorted { lhs, rhs in
+            if lhs.layer != rhs.layer { return lhs.layer > rhs.layer }
+            return lhs.area > rhs.area
+        }
+
+        for dockWindow in dockWindows {
+            let center = CGPoint(x: dockWindow.rect.midX, y: dockWindow.rect.midY)
+            for screen in screens {
+                let displayID = screenIdentifier(screen)
+                if CGDisplayBounds(CGDirectDisplayID(displayID)).contains(center) {
+                    return displayID
+                }
+            }
+        }
+
+        // The Dock window is absent from the window list while it is hidden.
+        // The main display is the safe fallback because macOS reveals the
+        // system Dock there when no display has been selected explicitly.
+        return screens.first(where: { $0 == NSScreen.main })
+            .map(screenIdentifier)
+            ?? screens.first.map(screenIdentifier)
+    }
+}
+
 @MainActor
 final class DockWindowController: NSWindowController {
     private weak var model: DockModel?
-    private let screen: NSScreen
+    private var screen: NSScreen
     private let hoverState = DockHoverState()
 
     init(screen: NSScreen, model: DockModel) {
@@ -464,6 +618,17 @@ final class DockWindowController: NSWindowController {
         guard let window else { return }
         window.setFrame(Self.frame(for: screen, iconSize: model?.iconSize ?? 48), display: true)
         window.orderFrontRegardless()
+    }
+
+    func update(screen: NSScreen, iconSize: Double, autoHide: Bool) {
+        self.screen = screen
+        window?.setFrame(Self.frame(for: screen, iconSize: iconSize), display: true)
+        updatePresentation(autoHide: autoHide)
+        window?.orderFrontRegardless()
+    }
+
+    func updatePresentation(autoHide: Bool) {
+        window?.alphaValue = autoHide ? 0.08 : 1
     }
 
     private static func frame(for screen: NSScreen, iconSize: Double) -> NSRect {
@@ -513,14 +678,6 @@ struct DockPanel: View {
                         Divider()
                         Button("从 Dock 移除", role: .destructive) { model.removeItem(item.id) }
                     }
-                    .onHover { hovering in
-                        let nextID = hovering ? item.id : nil
-                        if hovering || hoverState.hoveredItemID == item.id, hoverState.hoveredItemID != nextID {
-                            withAnimation(.easeOut(duration: 0.12)) {
-                                hoverState.hoveredItemID = nextID
-                            }
-                        }
-                    }
                     .background(GeometryReader { proxy in
                         Color.clear.preference(
                             key: DockItemFramePreferenceKey.self,
@@ -539,6 +696,22 @@ struct DockPanel: View {
         .coordinateSpace(name: coordinateSpaceName)
         .onPreferenceChange(DockItemFramePreferenceKey.self) { frames in
             model.updateItemFrames(screenID: screenID, frames: frames)
+        }
+        .onContinuousHover(coordinateSpace: .named(coordinateSpaceName)) { phase in
+            let nextID: String?
+            switch phase {
+            case .active(let location):
+                nextID = model.itemFramesByScreen[screenID]?.first { _, frame in
+                    frame.insetBy(dx: -6, dy: -6).contains(location)
+                }?.key
+            case .ended:
+                nextID = nil
+            }
+
+            guard hoverState.hoveredItemID != nextID else { return }
+            withAnimation(.easeOut(duration: 0.12)) {
+                hoverState.hoveredItemID = nextID
+            }
         }
         .onHover(perform: onHover)
     }
@@ -663,8 +836,11 @@ struct SettingsView: View {
             } header: {
                 Label("显示屏幕", systemImage: "display.2")
             } footer: {
-                Text("默认只选择非主屏幕，避免与系统 Dock 重叠。你可以按需勾选或取消任意显示屏。")
+                Text("默认只选择非主屏幕，并自动避开系统 Dock 所在屏幕。你可以按需勾选或取消任意显示屏。")
             }
+
+            Toggle("自动避开系统 Dock", isOn: $model.avoidSystemDock)
+                .help("系统 Dock 移动到其他屏幕时，Dock Mirror 会同步调整")
 
             Section {
                 HStack {
