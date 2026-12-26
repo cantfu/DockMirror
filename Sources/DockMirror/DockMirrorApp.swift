@@ -97,6 +97,8 @@ final class DockModel: ObservableObject {
     @Published var avoidSystemDock = UserDefaults.standard.object(forKey: "avoidSystemDock") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(avoidSystemDock, forKey: "avoidSystemDock")
+            updateSystemDockDisplay()
+            ensureVisibleSelection()
             refreshWindows()
         }
     }
@@ -152,14 +154,15 @@ final class DockModel: ObservableObject {
 
     func start() {
         updateAvailableScreens()
+        updateSystemDockDisplay()
         if !hasPersistedScreenSelection {
             selectedDisplayIDs = defaultSelectedDisplayIDs()
             hasPersistedScreenSelection = true
             persistSelectedDisplayIDs()
         }
+        ensureVisibleSelection()
         observeWorkspaceApplications()
         refreshRunningItems()
-        updateSystemDockDisplay()
         refreshWindows()
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -192,6 +195,7 @@ final class DockModel: ObservableObject {
     func reloadScreens() {
         updateAvailableScreens()
         updateSystemDockDisplay()
+        ensureVisibleSelection()
         refreshWindows()
     }
 
@@ -213,6 +217,10 @@ final class DockModel: ObservableObject {
         if availableScreens.count <= 1 {
             return []
         }
+        let nonDockScreens = availableScreens.filter { $0.id != nativeDockDisplayID }
+        if !nonDockScreens.isEmpty {
+            return Set(nonDockScreens.map(\.id))
+        }
         return Set(availableScreens.filter { !$0.isMain }.map(\.id))
     }
 
@@ -229,6 +237,24 @@ final class DockModel: ObservableObject {
     func refreshWindows() {
         updateSystemDockDisplay()
         syncWindowControllers()
+    }
+
+    private func ensureVisibleSelection() {
+        guard avoidSystemDock,
+              let nativeDockDisplayID,
+              !availableScreens.isEmpty else { return }
+
+        let availableIDs = Set(availableScreens.map(\.id))
+        let nonDockIDs = availableIDs.subtracting([nativeDockDisplayID])
+        let selectedIDs = selectedDisplayIDs.intersection(availableIDs)
+        guard !nonDockIDs.isEmpty,
+              selectedIDs.intersection(nonDockIDs).isEmpty else { return }
+
+        let fallbackID = availableScreens.first(where: { $0.id != nativeDockDisplayID && $0.isMain })?.id
+            ?? availableScreens.first(where: { $0.id != nativeDockDisplayID })?.id
+        guard let fallbackID else { return }
+        selectedDisplayIDs = [fallbackID]
+        persistSelectedDisplayIDs()
     }
 
     private func syncWindowControllers() {
@@ -270,8 +296,16 @@ final class DockModel: ObservableObject {
 
     private func updateSystemDockDisplay() {
         let nextDisplayID = SystemDockDetector.displayID(on: NSScreen.screens)
+        guard let nextDisplayID else {
+            if nativeDockDisplayID == nil {
+                nativeDockDisplayID = NSScreen.main.map(screenIdentifier)
+                ensureVisibleSelection()
+            }
+            return
+        }
         guard nativeDockDisplayID != nextDisplayID else { return }
         nativeDockDisplayID = nextDisplayID
+        ensureVisibleSelection()
         syncWindowControllers()
     }
 
@@ -545,12 +579,12 @@ private enum SystemDockDetector {
         ) as? [[String: Any]] ?? []
 
         let dockWindows = windows.compactMap { window -> (rect: CGRect, area: CGFloat, layer: Int)? in
-            guard let owner = window[kCGWindowOwnerName as String] as? String,
-                  owner == "Dock",
-                  let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue else {
+            guard isDockWindow(window),
+                  let layer = (window[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  let rawBounds = window[kCGWindowBounds as String] else {
                 return nil
             }
-            let bounds = window[kCGWindowBounds as String] as! CFDictionary
+            let bounds = rawBounds as! CFDictionary
             guard let rect = CGRect(dictionaryRepresentation: bounds),
                   rect.width > 100,
                   rect.height > 20 else {
@@ -573,12 +607,19 @@ private enum SystemDockDetector {
             }
         }
 
-        // The Dock window is absent from the window list while it is hidden.
-        // The main display is the safe fallback because macOS reveals the
-        // system Dock there when no display has been selected explicitly.
-        return screens.first(where: { $0 == NSScreen.main })
-            .map(screenIdentifier)
-            ?? screens.first.map(screenIdentifier)
+        return nil
+    }
+
+    private static func isDockWindow(_ window: [String: Any]) -> Bool {
+        if let pid = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+           NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock" {
+            return true
+        }
+
+        // The owner name is localized on macOS. Keep the names as a fallback
+        // for systems where the process metadata is unavailable.
+        let owner = window[kCGWindowOwnerName as String] as? String
+        return owner == "Dock" || owner == "程序坞"
     }
 }
 
