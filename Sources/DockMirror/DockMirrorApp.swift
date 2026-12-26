@@ -633,7 +633,11 @@ final class DockWindowController: NSWindowController {
         self.screen = screen
         self.model = model
         let window = NSPanel(
-            contentRect: Self.frame(for: screen, iconSize: model.iconSize),
+            contentRect: Self.frame(
+                for: screen,
+                iconSize: model.iconSize,
+                useFullFrame: model.nativeDockDisplayID != screenIdentifier(screen)
+            ),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -657,13 +661,15 @@ final class DockWindowController: NSWindowController {
 
     override func showWindow(_ sender: Any?) {
         guard let window else { return }
-        window.setFrame(Self.frame(for: screen, iconSize: model?.iconSize ?? 48), display: true)
+        let useFullFrame = model?.nativeDockDisplayID != screenIdentifier(screen)
+        window.setFrame(Self.frame(for: screen, iconSize: model?.iconSize ?? 48, useFullFrame: useFullFrame), display: true)
         window.orderFrontRegardless()
     }
 
     func update(screen: NSScreen, iconSize: Double, autoHide: Bool) {
         self.screen = screen
-        window?.setFrame(Self.frame(for: screen, iconSize: iconSize), display: true)
+        let useFullFrame = model?.nativeDockDisplayID != screenIdentifier(screen)
+        window?.setFrame(Self.frame(for: screen, iconSize: iconSize, useFullFrame: useFullFrame), display: true)
         updatePresentation(autoHide: autoHide)
         window?.orderFrontRegardless()
     }
@@ -672,13 +678,13 @@ final class DockWindowController: NSWindowController {
         window?.alphaValue = autoHide ? 0.08 : 1
     }
 
-    private static func frame(for screen: NSScreen, iconSize: Double) -> NSRect {
+    private static func frame(for screen: NSScreen, iconSize: Double, useFullFrame: Bool) -> NSRect {
         let height = max(78, iconSize + 30)
-        let width = min(max(320, iconSize * 7.2), screen.visibleFrame.width - 32)
-        let visible = screen.visibleFrame
+        let availableFrame = useFullFrame ? screen.frame : screen.visibleFrame
+        let width = min(max(320, iconSize * 7.2), availableFrame.width - 32)
         return NSRect(
-            x: visible.midX - width / 2,
-            y: visible.minY + 12,
+            x: availableFrame.midX - width / 2,
+            y: availableFrame.minY + 12,
             width: width,
             height: height
         )
